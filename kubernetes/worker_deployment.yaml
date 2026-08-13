@@ -1,0 +1,55 @@
+apiVersion: apps/v1 
+kind: Deployment
+metadata:
+  name: worker-deployment
+  labels:
+    app.kubernetes.io/name: voting-app
+    app.kubernetes.io/component: worker-deployment
+    app.kubernetes.io/part-of: voting-app
+    app.kubernetes.io/managed-by: siddardha
+  namespace: voting
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: voting-app
+      app.kubernetes.io/component: worker-pod
+      app.kubernetes.io/part-of: voting-app
+  template:
+    metadata:
+      name: worker-pod
+      labels:
+        app.kubernetes.io/name: voting-app
+        app.kubernetes.io/component: worker-pod
+        app.kubernetes.io/part-of: voting-app
+        app.kubernetes.io/managed-by: siddardha
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+      - name: worker
+        image: programmer175/voteapp_worker:latest
+
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1"
+
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsUser: 10001
+          capabilities:
+            drop:
+              - ALL
+        
+        volumeMounts:
+          - name: empty-volume
+            mountPath: /tmp
+
+      volumes:
+        - name: empty-volume
+          emptyDir: {}

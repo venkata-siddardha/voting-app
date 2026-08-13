@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: result-deployment
+  namespace: voting
+  labels:
+    app.kubernetes.io/name: voting-app
+    app.kubernetes.io/component: result-deployment
+    app.kubernetes.io/part-of: voting-app
+    app.kubernetes.io/managed-by: siddardha
+
+spec:
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: voting-app
+      app.kubernetes.io/component: result-pod
+
+  template:
+    metadata:
+      name: result-pod
+      labels:
+        app.kubernetes.io/name: voting-app
+        app.kubernetes.io/component: result-pod
+        app.kubernetes.io/part-of: voting-app
+        app.kubernetes.io/managed-by: siddardha
+
+    spec:
+      securityContext:
+        runAsNonRoot: true
+
+      containers:
+        - name: result
+          image: programmer175/voteapp_result:latest
+
+          ports:
+            # PORT is unset, so server.js falls back to its default of 4000
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1"
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop:
+                - ALL
+
+          volumeMounts:
+            - name: empty-volume
+              mountPath: /tmp
+
+      volumes:
+        - name: empty-volume
+          emptyDir: {}
