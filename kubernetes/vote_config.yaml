@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voteapp-vote-config
+  namespace: voting
+  labels:
+    app.kubernetes.io/name: vote
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: voting-app
+    app.kubernetes.io/managed-by: kustomize
+data:
+  # Only the vote service reads these.
+  OPTION_A: "Cats"
+  OPTION_B: "Dogs"

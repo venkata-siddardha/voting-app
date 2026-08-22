@@ -5,41 +5,73 @@ metadata:
   name: result-deployment
   namespace: voting
   labels:
-    app.kubernetes.io/name: voting-app
-    app.kubernetes.io/component: result-deployment
+    app.kubernetes.io/name: result
+    app.kubernetes.io/component: dashboard
     app.kubernetes.io/part-of: voting-app
-    app.kubernetes.io/managed-by: siddardha
+    app.kubernetes.io/managed-by: kustomize
 
 spec:
   replicas: 2
 
   selector:
     matchLabels:
-      app.kubernetes.io/name: voting-app
-      app.kubernetes.io/component: result-pod
+      app.kubernetes.io/name: result
+      app.kubernetes.io/part-of: voting-app
 
   template:
     metadata:
-      name: result-pod
       labels:
-        app.kubernetes.io/name: voting-app
-        app.kubernetes.io/component: result-pod
+        app.kubernetes.io/name: result
+        app.kubernetes.io/component: dashboard
         app.kubernetes.io/part-of: voting-app
-        app.kubernetes.io/managed-by: siddardha
+        app.kubernetes.io/managed-by: kustomize
 
     spec:
       securityContext:
         runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: result
+              app.kubernetes.io/part-of: voting-app
+          matchLabelKeys:
+            - pod-template-hash
 
       containers:
         - name: result
-          image: programmer175/voteapp_result:latest
+          image: programmer175/voteapp_result:local
+          # :local is built on this machine and never pushed anywhere.
+          # IfNotPresent stops the kubelet trying to pull it from Docker Hub.
+          imagePullPolicy: IfNotPresent
 
           ports:
-            # PORT is unset, so server.js falls back to its default of 4000
             - name: http
               containerPort: 4000
               protocol: TCP
+
+          # result reads ONLY from Postgres. It never touches Redis.
+          envFrom:
+            - configMapRef:
+                name: voteapp-db-config
+            - secretRef:
+                name: db-secret
+
+          # PORT stays inline rather than in a ConfigMap because it must agree
+          # with containerPort above, and keeping them adjacent makes that visible.
+          #
+          # Do NOT copy docker-compose's PORT=80. This container runs as uid 10001
+          # with `capabilities: drop: [ALL]`, which removes NET_BIND_SERVICE, so it
+          # cannot bind any port below 1024. Compose gets away with 80 because
+          # Docker keeps that capability by default. The Service maps 80 -> 4000.
+          env:
+            - name: PORT
+              value: "4000"
 
           resources:
             requests:

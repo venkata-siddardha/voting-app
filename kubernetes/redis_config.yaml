@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voteapp-redis-config
+  namespace: voting
+  labels:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/component: queue
+    app.kubernetes.io/part-of: voting-app
+    app.kubernetes.io/managed-by: kustomize
+data:
+  # These tell the CLIENTS (vote, worker) where Redis is.
+  # The Redis server itself does not read any of them.
+  REDIS_HOST: "redis-service.voting.svc.cluster.local"
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"

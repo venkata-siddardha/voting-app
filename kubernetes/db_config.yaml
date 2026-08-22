@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voteapp-db-config
+  namespace: voting
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: voting-app
+    app.kubernetes.io/managed-by: kustomize
+data:
+  # Every value must be a STRING. Quote numbers or the API rejects the whole object.
+  POSTGRES_HOST: "db-service.voting.svc.cluster.local"
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: "voteuser"
+  POSTGRES_DB: "votesdb"

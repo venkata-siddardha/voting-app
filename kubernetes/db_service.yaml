@@ -3,14 +3,14 @@ kind: Service
 metadata:
   name: db-service
   labels:
-    app.kubernetes.io/name: db-service
-    app.kubernetes.io/component: database-service
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
     app.kubernetes.io/part-of: voting-app
-    app.kubernetes.io/managed-by: siddardha
+    app.kubernetes.io/managed-by: kustomize
   namespace: voting
 spec:
   selector:
-    app.kubernetes.io/name: postgres-pod
+    app.kubernetes.io/name: postgres
     app.kubernetes.io/part-of: voting-app
   ports:
   - port: 5432

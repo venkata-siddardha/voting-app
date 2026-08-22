@@ -4,9 +4,9 @@ metadata:
   name: redis-service
   labels:
     app.kubernetes.io/name: redis
-    app.kubernetes.io/component: redis-service
+    app.kubernetes.io/component: queue
     app.kubernetes.io/part-of: voting-app
-    app.kubernetes.io/managed-by: siddardha
+    app.kubernetes.io/managed-by: kustomize
   namespace: voting
 spec:
   selector:
