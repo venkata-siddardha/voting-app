@@ -1,0 +1,40 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# ---------------------------------------------------------------------------
+# PROD — correct by design. Never applied from a laptop.
+#
+# This overlay exists so the repository shows what production should look like.
+# In a real setup it is applied by CI from a protected branch, or reconciled by
+# Argo CD, never by a human running `kubectl apply -k`.
+# ---------------------------------------------------------------------------
+
+resources:
+  - ../../base
+
+namespace: voting-prod
+
+labels:
+  - includeSelectors: false
+    pairs:
+      app.kubernetes.io/instance: voting-prod
+      environment: prod
+
+patches:
+  - path: patches/scale.yaml
+  - path: patches/resources.yaml
+  - path: patches/ingress.yaml
+
+# Immutable, CI-produced tags — never `latest`, never `local`.
+#
+# Better still is a digest (`newName@sha256:...`), because a tag can be
+# repointed at different content while a digest cannot. That is the only way
+# "which code is in prod?" has a truthful answer. In practice CI writes this
+# block, or Argo CD Image Updater does.
+images:
+  - name: programmer175/voteapp_vote
+    newTag: "1.0.0"
+  - name: programmer175/voteapp_result
+    newTag: "1.0.0"
+  - name: programmer175/voteapp_worker
+    newTag: "1.0.0"

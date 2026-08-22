@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# ---------------------------------------------------------------------------
+# DEV — the environment that actually runs on the local cluster.
+#
+#   kubectl apply -k kubernetes/overlays/dev
+# ---------------------------------------------------------------------------
+
+resources:
+  - ../../base
+
+# Sets metadata.namespace on every resource AND renames the Namespace object
+# itself, so one base produces three isolated environments.
+namespace: voting-dev
+
+labels:
+  - includeSelectors: false
+    pairs:
+      app.kubernetes.io/instance: voting-dev
+      environment: dev
+
+patches:
+  - path: patches/scale.yaml
+  - path: patches/resources.yaml
+  - path: patches/ingress.yaml
+
+# Locally built images that were never pushed anywhere.
+images:
+  - name: programmer175/voteapp_vote
+    newTag: local
+  - name: programmer175/voteapp_result
+    newTag: local
+  - name: programmer175/voteapp_worker
+    newTag: local
