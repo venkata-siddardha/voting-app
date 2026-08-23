@@ -1,0 +1,75 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: voting-app-dev
+  namespace: argocd
+  # Without this finalizer, deleting the Application leaves every resource it
+  # created orphaned in the cluster. With it, deletion cascades properly.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/venkata-siddardha/voting-app.git
+    targetRevision: main
+    # Argo detects kustomize automatically from kustomization.yaml.
+    path: kubernetes/overlays/dev
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: voting-dev
+
+  syncPolicy:
+    # ------------------------------------------------------------------------
+    # DELIBERATELY MANUAL TO START.
+    #
+    # `automated:` is commented out on purpose. Turning it on immediately —
+    # especially with prune — is how people delete a running namespace on their
+    # first day with Argo: the cluster gets reconciled to whatever is in git,
+    # and if git is behind, "reconcile" means "delete".
+    #
+    # These resources were applied by hand with `kubectl apply -k`. Argo will
+    # ADOPT them, because it matches on name/namespace/kind rather than on who
+    # created them. Sync manually once, read the diff, confirm it says Synced,
+    # and only then uncomment the block below.
+    #
+    # automated:
+    #   prune: true       # delete resources removed from git
+    #   selfHeal: true    # revert manual kubectl changes -- this is what would
+    #                     # have caught INCIDENT-001 automatically
+    # ------------------------------------------------------------------------
+    syncOptions:
+      - CreateNamespace=true
+      # Argo's server-side diff avoids false "OutOfSync" noise from fields the
+      # API server defaults in (like an empty creationTimestamp).
+      - ServerSideApply=true
+
+  # ---------------------------------------------------------------------------
+  # Fields Argo must NOT treat as drift.
+  #
+  # Both of these are permanent OutOfSync otherwise — syncing cannot fix them,
+  # because something other than git legitimately owns the value.
+  # ---------------------------------------------------------------------------
+  ignoreDifferences:
+    # The HPA owns replicas. git says 2, the HPA scaled to 3, and both are
+    # correct. Without this Argo reports drift forever, and with selfHeal on it
+    # would actively fight the autoscaler — scaling down to 2, the HPA scaling
+    # back to 3, in a loop.
+    - group: apps
+      kind: Deployment
+      name: vote-deployment
+      jsonPointers:
+        - /spec/replicas
+
+    # The API server defaults volumeMode: Filesystem and adds status: {} to
+    # every volumeClaimTemplate. git has neither, so Argo sees a difference
+    # that reappears the instant it is "fixed". volumeClaimTemplates are also
+    # immutable on an existing StatefulSet, so there is nothing to sync anyway.
+    - group: apps
+      kind: StatefulSet
+      jsonPointers:
+        - /spec/volumeClaimTemplates
+
+  # Keep 10 revisions of history so rollback in the UI has something to offer.
+  revisionHistoryLimit: 10
