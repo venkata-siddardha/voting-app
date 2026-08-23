@@ -1,63 +1,57 @@
 name: terraform
 
-# Runs on any change to terraform/. Nothing here applies infrastructure unless a
-# change lands on main AND an AWS role is configured.
 on:
   pull_request:
-    paths:
-      - 'terraform/**'
-      - '.github/workflows/terraform.yml'
+    paths: ['terraform/**', '.github/workflows/terraform*.yml']
   push:
     branches: [main]
-    paths:
-      - 'terraform/**'
-      - '.github/workflows/terraform.yml'
+    paths: ['terraform/**', '.github/workflows/terraform*.yml']
+  # Manual promotion to stage and prod. Infrastructure is not auto-applied to
+  # anything above dev — a merge should not silently change production.
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to apply'
+        required: true
+        type: choice
+        options: [stage, prod]
+      layer:
+        description: 'Which layer (network first, always)'
+        required: true
+        type: choice
+        options: [00-network, 10-platform, both]
+        default: both
 
-# A new push supersedes the previous run for the same PR. Without this you burn
-# minutes on plans nobody will read.
 concurrency:
   group: terraform-${{ github.ref }}
   cancel-in-progress: true
 
-# Least privilege, declared explicitly. The default token is read/write to almost
-# everything; narrowing it is the single easiest CI hardening win.
 permissions:
   contents: read
 
 env:
   TF_VERSION: '1.15.8'
   TF_IN_AUTOMATION: 'true'
-  # Terraform prints colour codes that make PR comments unreadable.
   TF_CLI_ARGS: '-no-color'
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Formatting — one cheap job over the whole tree. Fails fast so nobody waits
-  # on a matrix to find out about whitespace.
-  # ---------------------------------------------------------------------------
+  # ===========================================================================
+  # STATIC CHECKS — no AWS credentials required. Four jobs, whole tree.
+  # ===========================================================================
   fmt:
     name: fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-      - name: terraform fmt -check
-        run: terraform fmt -check -recursive -diff terraform/
+        with: { terraform_version: '1.15.8', terraform_wrapper: false }
+      - run: terraform fmt -check -recursive -diff terraform/
 
-  # ---------------------------------------------------------------------------
-  # Validate every module and every layer, in parallel.
-  #
-  # `-backend=false` is what makes this work with no AWS credentials: it skips
-  # backend initialisation but still downloads providers and checks the config.
-  # ---------------------------------------------------------------------------
   validate:
     name: validate
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false      # report every broken directory, not just the first
+      fail-fast: false
       matrix:
         dir:
           - terraform/bootstrap
@@ -73,86 +67,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-
-      # Providers are ~600MB. Caching turns a 40s init into ~5s.
-      - name: Cache providers
-        uses: actions/cache@v4
+        with: { terraform_version: '1.15.8', terraform_wrapper: false }
+      - uses: actions/cache@v4
         with:
           path: ~/.terraform.d/plugin-cache
           key: tf-plugins-${{ runner.os }}-${{ hashFiles('**/.terraform.lock.hcl') }}
           restore-keys: tf-plugins-${{ runner.os }}-
-
       - run: mkdir -p ~/.terraform.d/plugin-cache
-      - name: init (no backend)
-        run: terraform -chdir=${{ matrix.dir }} init -backend=false -input=false
-        env:
-          TF_PLUGIN_CACHE_DIR: ~/.terraform.d/plugin-cache
+      - run: terraform -chdir=${{ matrix.dir }} init -backend=false -input=false
+        env: { TF_PLUGIN_CACHE_DIR: '~/.terraform.d/plugin-cache' }
+      - run: terraform -chdir=${{ matrix.dir }} validate
 
-      - name: validate
-        run: terraform -chdir=${{ matrix.dir }} validate
-
-  # ---------------------------------------------------------------------------
-  # tflint — catches things `validate` cannot: deprecated syntax, invalid
-  # instance types, unused declarations, missing required tags.
-  # ---------------------------------------------------------------------------
   lint:
     name: tflint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: terraform-linters/setup-tflint@v4
-        with:
-          tflint_version: latest
+        with: { tflint_version: latest }
+      - run: tflint --init --chdir=terraform
+        env: { GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+      - run: tflint --recursive --chdir=terraform --config="$(pwd)/terraform/.tflint.hcl"
 
-      - name: tflint --init
-        # Downloads the AWS ruleset declared in terraform/.tflint.hcl
-        run: tflint --init --chdir=terraform
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # avoids ratelimits
-
-      - name: tflint
-        run: tflint --recursive --chdir=terraform --config="$(pwd)/terraform/.tflint.hcl"
-
-  # ---------------------------------------------------------------------------
-  # Static security scan of the Terraform itself — public S3 buckets, open
-  # security groups, unencrypted volumes, IMDSv1, and so on.
-  #
-  # This is the "DevSecOps" gate: a security review that runs on every PR
-  # instead of once a quarter.
-  # ---------------------------------------------------------------------------
   security:
     name: trivy
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write     # to upload SARIF to the Security tab
+    permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@v4
-
-      - name: Trivy config scan
-        uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: config
           scan-ref: terraform/
           format: sarif
           output: trivy.sarif
-          exit-code: '0'          # report, do not block — see note below
+          exit-code: '0'      # report, do not block, until findings are triaged
           severity: CRITICAL,HIGH
-
-      # Findings land in the repo's Security tab with inline annotations rather
-      # than being buried in log output.
-      - name: Upload results
-        uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v3
         if: always()
-        with:
-          sarif_file: trivy.sarif
-
-      # Human-readable summary in the job log too.
-      - name: Trivy summary
-        uses: aquasecurity/trivy-action@0.28.0
+        with: { sarif_file: trivy.sarif }
+      - uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: config
           scan-ref: terraform/
@@ -160,116 +114,132 @@ jobs:
           exit-code: '0'
           severity: CRITICAL,HIGH
 
-      # NOTE: exit-code is 0 so this reports without blocking. Turn it to 1 once
-      # the existing findings are triaged — a gate that always fails gets
-      # ignored, and an ignored gate is worse than none.
-
-  # ---------------------------------------------------------------------------
-  # Plan — the only job that needs AWS.
+  # ===========================================================================
+  # WHICH ENVIRONMENTS DID THIS CHANGE TOUCH?
   #
-  # Skipped automatically until an OIDC role is configured, so the pipeline is
-  # green and useful today rather than red until AWS is wired up.
-  #
-  # To enable: create an IAM role trusting GitHub's OIDC provider, then set the
-  # repository variable AWS_ROLE_ARN. No access keys, ever.
-  # ---------------------------------------------------------------------------
-  plan:
-    name: plan (dev)
+  # A change under modules/ affects all three, so plan all three. A change under
+  # live/dev/ affects only dev. Without this every PR plans six stacks and the
+  # signal drowns.
+  # ===========================================================================
+  changed:
+    name: detect changes
     runs-on: ubuntu-latest
-    needs: [fmt, validate]
-    if: github.event_name == 'pull_request' && vars.AWS_ROLE_ARN != ''
-    permissions:
-      contents: read
-      id-token: write          # required to request the OIDC token
-      pull-requests: write     # required to post the plan comment
-    defaults:
-      run:
-        working-directory: terraform/live/dev/00-network
+    # paths-filter needs a base commit to diff against; a manual dispatch has
+    # none. The promote jobs do not consult this output anyway.
+    if: github.event_name != 'workflow_dispatch'
+    outputs:
+      dev:   ${{ steps.f.outputs.dev }}
+      stage: ${{ steps.f.outputs.stage }}
+      prod:  ${{ steps.f.outputs.prod }}
     steps:
       - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: dorny/paths-filter@v3
+        id: f
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          filters: |
+            shared: &shared
+              - 'terraform/modules/**'
+              - '.github/workflows/terraform*.yml'
+            dev:
+              - *shared
+              - 'terraform/live/dev/**'
+            stage:
+              - *shared
+              - 'terraform/live/stage/**'
+            prod:
+              - *shared
+              - 'terraform/live/prod/**'
 
-      - name: Assume AWS role via OIDC
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
-          role-session-name: gha-terraform-plan
-
-      - run: terraform init -input=false
-      - name: plan
-        id: plan
-        run: terraform plan -input=false -out=tfplan -detailed-exitcode
-        continue-on-error: true
-
-      - name: Render plan
-        id: show
-        run: terraform show tfplan | tail -c 60000 > plan.txt
-
-      - name: Comment plan on the PR
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const plan = fs.readFileSync(
-              'terraform/live/dev/00-network/plan.txt', 'utf8');
-            const body = [
-              '### Terraform plan — `live/dev/00-network`',
-              '',
-              '<details><summary>Show plan</summary>',
-              '',
-              '```terraform',
-              plan,
-              '```',
-              '',
-              '</details>',
-              '',
-              '_Read the plan. Check the destroy count._'
-            ].join('\n');
-            await github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body
-            });
-
-      - name: Fail if plan errored
-        if: steps.plan.outcome == 'failure'
-        run: exit 1
-
-  # ---------------------------------------------------------------------------
-  # Apply — merge to main only, and only for dev.
+  # ===========================================================================
+  # PLAN — pull requests only. Every affected stack, in parallel, each posting
+  # its own PR comment.
   #
-  # `environment: dev` ties this to a GitHub Environment, so stage and prod can
-  # later require a human reviewer before this job is allowed to start. That
-  # approval gate is a repo setting, not YAML — which is the point: it cannot be
-  # bypassed by editing this file in the same PR.
-  # ---------------------------------------------------------------------------
-  apply:
-    name: apply (dev)
-    runs-on: ubuntu-latest
-    needs: [fmt, validate, lint]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
-    environment: dev
-    permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        working-directory: terraform/live/dev/00-network
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
-          role-session-name: gha-terraform-apply
-      - run: terraform init -input=false
-      - run: terraform apply -input=false -auto-approve
+  # A 10-platform plan will fail if its 00-network layer has never been applied,
+  # because it reads that layer's remote state. That is real information, not a
+  # pipeline bug, and the comment says so.
+  # ===========================================================================
+  plan-dev-network:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/dev/00-network, environment: dev, mode: plan, comment_on_pr: true }
+
+  plan-dev-platform:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/dev/10-platform, environment: dev, mode: plan, comment_on_pr: true }
+
+  plan-stage-network:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.stage == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/stage/00-network, environment: stage, mode: plan, comment_on_pr: true }
+
+  plan-stage-platform:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.stage == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/stage/10-platform, environment: stage, mode: plan, comment_on_pr: true }
+
+  plan-prod-network:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.prod == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/prod/00-network, environment: prod, mode: plan, comment_on_pr: true }
+
+  plan-prod-platform:
+    if: github.event_name == 'pull_request' && needs.changed.outputs.prod == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/prod/10-platform, environment: prod, mode: plan, comment_on_pr: true }
+
+  # ===========================================================================
+  # APPLY — dev only, on merge to main.
+  #
+  # Layers run SEQUENTIALLY: 10-platform reads 00-network's remote state, so
+  # applying them in parallel is a race. `needs:` is the ordering.
+  # ===========================================================================
+  apply-dev-network:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [fmt, validate, lint, changed]
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/dev/00-network, environment: dev, mode: apply }
+
+  apply-dev-platform:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
+    needs: [apply-dev-network]        # network first, always
+    uses: ./.github/workflows/terraform-stack.yml
+    with: { stack: terraform/live/dev/10-platform, environment: dev, mode: apply }
+
+  # ===========================================================================
+  # PROMOTE — stage and prod, manual only.
+  #
+  # Deliberately NOT triggered by a merge. Applying production infrastructure
+  # because someone merged a pull request is how outages happen. A human picks
+  # the environment, and the GitHub Environment's required reviewers gate it
+  # again before the job starts.
+  # ===========================================================================
+  promote-network:
+    if: github.event_name == 'workflow_dispatch' && (inputs.layer == '00-network' || inputs.layer == 'both')
+    uses: ./.github/workflows/terraform-stack.yml
+    with:
+      stack: terraform/live/${{ inputs.environment }}/00-network
+      environment: ${{ inputs.environment }}
+      mode: apply
+
+  promote-platform:
+    needs: [promote-network]
+    # `always()` is required: when layer == '10-platform' the network job is
+    # SKIPPED, and a skipped dependency would skip this job too. The
+    # `!failure() && !cancelled()` guard keeps the ordering meaningful for a
+    # 'both' run — if the network layer fails, the platform layer must not run.
+    if: >-
+      always() && !failure() && !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && (inputs.layer == '10-platform' || inputs.layer == 'both')
+    uses: ./.github/workflows/terraform-stack.yml
+    with:
+      stack: terraform/live/${{ inputs.environment }}/10-platform
+      environment: ${{ inputs.environment }}
+      mode: apply
