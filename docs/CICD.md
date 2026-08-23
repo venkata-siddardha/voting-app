@@ -127,25 +127,97 @@ That commit **is** the deployment.
 
 ---
 
-## 5. Promotion between environments
+## 5. Branching and promotion
+
+### 5.1 Do not branch per environment
+
+The obvious-looking design — `develop` deploys dev, `stage` deploys stage, `master` deploys
+prod — is a **documented GitOps anti-pattern**. From the platform-engineering write-up:
+
+> *"Using Git branches to represent environments is considered an anti-pattern. Branch-based
+> promotion creates merge conflicts, makes it hard to see what's deployed where, and violates
+> trunk-based development."*
+
+Four concrete reasons:
+
+| Problem | Why it happens |
+|---|---|
+| **Branches drift permanently** | `overlays/prod` has 3 replicas and ALB annotations; on `develop` it has 2 and nginx. The branches differ *by design*, so they can never be fast-forwarded and every merge carries hand-resolved conflicts. |
+| **Promotion becomes a merge** | A merge brings everything that differs, not just the artifact you meant to promote. You lose the guarantee that what shipped is what was tested. |
+| **"What's in prod?" needs a branch diff** | Instead of reading one file. |
+| **Hotfixes travel backwards** | Fix on `main`, then merge prod → stage → develop. This is where most branching strategies quietly collapse. |
+
+### 5.2 The distinction that resolves it
+
+Two different things get branched, and they are not the same problem:
+
+| What | Branching answers | Correct mechanism |
+|---|---|---|
+| **Application code** | is this code ready? | your choice — trunk-based or GitFlow |
+| **Deployment config** | what runs where? | **directories, not branches** |
+
+`kubernetes/overlays/{dev,stage,prod}` **is** the environment separation. Adding branches on
+top gives you two mechanisms for one job, and they will eventually disagree.
+
+### 5.3 The recommended model
+
+**One long-lived branch: `main`.** Short-lived feature branches, PR, merge, delete.
 
 ```
-merge to main ──► dev overlay updated automatically
-                     │   same digest, no rebuild
-                     ▼
-                  stage overlay updated automatically
-                     │   same digest, no rebuild
-                     ▼
-                  prod: a pull request a human approves
+feature/xyz ──PR──► main
+                     │
+                     ├─ CI: build · scan · push to ECR · capture digest
+                     ├─ CI: update overlays/dev      ──► Argo syncs dev
+                     │
+                     ├─ PR: same digest → overlays/stage   ──► Argo syncs stage
+                     │
+                     └─ PR: same digest → overlays/prod    ──► Argo syncs prod
+                             (GitHub Environment approval required)
 ```
 
 **Never rebuild for production.** The exact artifact tested in dev is the one that ships.
-Promotion is a digest moving between overlay files — a three-line diff — not a new build.
-That is only possible because the reference is a digest.
+Promotion is a digest moving between overlay files — a one-line diff — not a new build.
+That is only possible because the reference is a digest, not a tag.
 
-The prod PR *is* the change record: who approved, when, and exactly what changed.
+The prod PR *is* the change record: who approved, when, and exactly what moved. `git log
+kubernetes/overlays/prod/` becomes a complete deployment history, and rollback is
+`git revert`.
 
-### The known failure mode
+### 5.4 Gating on path, not branch
+
+The thing branch-per-environment was reaching for — "merging here deploys there" — is better
+expressed as a path filter plus a protected GitHub Environment:
+
+```yaml
+# .github/workflows/promote-prod.yml
+on:
+  pull_request:
+    paths:
+      - 'kubernetes/overlays/prod/**'
+
+jobs:
+  validate:
+    environment: prod        # requires reviewers configured in repo settings
+```
+
+This is stronger than branch protection because it is scoped to **what changed** rather than
+**where it landed**. A change to the prod overlay cannot merge without approval, enforced by
+GitHub rather than by convention.
+
+### 5.5 If you still want `develop`
+
+Legitimate — but as an **integration branch for release cadence**, not as a deployment target:
+
+```
+feature/* → develop → main
+              │         │
+              │         └─ CI updates overlays/dev, then PRs to stage and prod
+              └─ nothing deploys from here
+```
+
+Use it if you batch releases. Do not wire it to a cluster.
+
+### 5.6 The known failure mode
 
 Teams push promotion logic into CI until it becomes, quoting the Akuity write-up, *"a web
 of duct-taped jobs and scripts that no one fully understands"* — one job tweaks a manifest,
@@ -165,9 +237,19 @@ Worth knowing it exists. Not worth adding to a small project.
 | **One repo** | Simpler, everything in one place | The bot's overlay commit re-triggers CI unless excluded |
 
 **Recommendation for this project: one repo**, with `paths-ignore` on `kubernetes/overlays/**`
-so the digest commit does not loop.
+so the digest commit does not loop:
 
-Know that two repos is the answer at scale, and why.
+```yaml
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'kubernetes/overlays/**'   # CI's own digest commit must not retrigger CI
+      - '**/*.md'
+```
+
+Know that two repos is the answer at scale, and why. Note that the loop problem disappears
+entirely with two repos, which is one of the reasons the split exists.
 
 ---
 
@@ -188,6 +270,9 @@ Layered on top:
   whoever approves the production promotion. An audit requirement, not a preference.
 - **Fleet-scale CD** — not one Argo Application per service, but ApplicationSets or a
   homegrown controller across hundreds of clusters, on-prem and cloud.
+- **Trunk-based development**, near-universally. Large organisations run short-lived
+  branches merged to one trunk behind feature flags, precisely to avoid the long-lived
+  branch divergence described in §5.1.
 
 ---
 
@@ -256,5 +341,8 @@ Secrets Operator.
 - [GitOps Is Incomplete Without Promotion — How Kargo Fixes That](https://akuity.io/blog/how-kargo-fixes-gitops-with-promotion)
 - [Argo CD Best Practices for CI/CD Integration](https://oneuptime.com/blog/post/2026-02-26-argocd-best-practices-cicd-integration/view)
 - [GitOps architecture, patterns and anti-patterns — platformengineering.org](https://platformengineering.org/blog/gitops-architecture-patterns-and-anti-patterns)
+- [Top 30 Argo CD Anti-Patterns To Avoid When Adopting GitOps — Octopus](https://octopus.com/blog/30-argo-cd-antipatterns-for-gitops)
+- [GitOps Repository Structures and Patterns, Part 4: Promotion Patterns — Cloudogu](https://platform.cloudogu.com/en/blog/gitops-repository-patterns-part-4-promotion-patterns/)
+- [10 GitOps Anti-Patterns You're Probably Making](https://medium.com/@DynamoDevOps/10-gitops-anti-patterns-youre-probably-making-and-how-to-fix-them-e511b947dd4c)
 - [SLSA 3 Container Generator for GitHub Actions](https://slsa.dev/blog/2023/02/slsa-github-workflows-container-ga)
 - [How to Push to AWS ECR with GitHub Actions](https://oneuptime.com/blog/post/2026-01-27-push-aws-ecr-github-actions/view)
