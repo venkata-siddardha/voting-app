@@ -50,17 +50,9 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Validate direction
         run: |
-          # A plain case statement rather than `declare -A`: associative arrays
-          # need bash 4, and this then also runs unchanged on macOS (bash 3.2)
-          # or in a POSIX shell if the runner image ever changes.
-          rank() {
-            case "$1" in
-              dev) echo 0 ;; stage) echo 1 ;; prod) echo 2 ;;
-              *) echo "::error::unknown environment '$1'" >&2; exit 1 ;;
-            esac
-          }
-          FROM_R=$(rank "${{ inputs.from }}")
-          TO_R=$(rank "${{ inputs.to }}")
+          declare -A RANK=( [dev]=0 [stage]=1 [prod]=2 )
+          FROM_R=${RANK[${{ inputs.from }}]}
+          TO_R=${RANK[${{ inputs.to }}]}
           if [ "$TO_R" -le "$FROM_R" ]; then
             echo "::error::Refusing ${{ inputs.from }} → ${{ inputs.to }}. Promotion is forward only."
             exit 1
@@ -70,13 +62,10 @@ jobs:
             echo "SKIPPED_STAGE=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Install tooling
+      - name: Install kustomize
         run: |
           curl -sSL "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
           sudo mv kustomize /usr/local/bin/
-          # PyYAML is not guaranteed on the runner image. Installing it
-          # explicitly beats discovering it is missing mid-promotion.
-          python3 -m pip install --quiet pyyaml
 
       # -----------------------------------------------------------------------
       # Read what the source environment is ACTUALLY running.

@@ -268,7 +268,11 @@ jobs:
 
   apply-dev-platform:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
-    needs: [apply-dev-network]        # network first, always
+    # `changed` must be listed here, not just in apply-dev-network. A job can
+    # only read `needs.<job>.outputs` for jobs it actually declares as needs —
+    # referencing one it does not depend on is a schema error that rejects the
+    # whole workflow before any job starts.
+    needs: [changed, apply-dev-network]        # network first, always
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/dev/10-platform, environment: dev, mode: apply }
 

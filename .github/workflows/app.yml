@@ -10,10 +10,21 @@ on:
     paths: ['vote/**', 'result/**', 'worker/**', 'kubernetes/**', '.github/workflows/app.yml']
   push:
     branches: [main]
-    paths: ['vote/**', 'result/**', 'worker/**', 'kubernetes/**', '.github/workflows/app.yml']
-    # CI writes digests back into overlays/. Without this, that commit would
-    # retrigger CI, which would build again, which would commit again.
-    paths-ignore: ['kubernetes/overlays/**']
+    # GitHub rejects a workflow that uses both `paths` and `paths-ignore` on the
+    # same event, so the exclusion is a negated pattern inside `paths`. Order
+    # matters: later patterns override earlier ones, so the '!' line must come
+    # after the 'kubernetes/**' it is carving out of.
+    #
+    # The exclusion exists because CI writes digests back into overlays/.
+    # Without it, that commit retriggers CI, which builds again, which commits
+    # again.
+    paths:
+      - 'vote/**'
+      - 'result/**'
+      - 'worker/**'
+      - 'kubernetes/**'
+      - '!kubernetes/overlays/**'
+      - '.github/workflows/app.yml'
   # Manual rebuild — for a base-image CVE fix, or to republish after an ECR
   # lifecycle policy has expired an image the cluster still references.
   workflow_dispatch:
