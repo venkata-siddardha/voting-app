@@ -2,8 +2,9 @@
 
 | File | Purpose |
 |---|---|
-| `terraform.yml` | The pipeline. Static checks, plan on PR, apply dev on merge, manual promote to stage/prod. |
+| `terraform.yml` | The pipeline. Static checks, cost diff, plan on PR, apply dev on merge, manual promote to stage/prod. |
 | `terraform-stack.yml` | Reusable workflow that plans or applies **one** stack. Called six ways rather than duplicated six times. |
+| `terraform-drift.yml` | Nightly sweep. Detects infrastructure that no longer matches the code. |
 
 ## What runs when
 
@@ -54,10 +55,49 @@ The gate lives in **repository settings, not in this YAML** — so it cannot be 
 editing the workflow in the same pull request. That is the separation-of-duties property,
 and it is the reason to use Environments rather than an `if:` condition.
 
+## Cost estimation (Infracost)
+
+Runs on every pull request and comments the **change** in monthly spend. `+$96/month` is
+actionable; an absolute figure needs someone to remember yesterday's.
+
+Infracost parses the HCL directly, so it needs **no AWS credentials** — only an API key
+(free tier). Two settings to enable it:
+
+```bash
+gh secret set INFRACOST_API_KEY --body "<key from infracost.io>"
+gh variable set INFRACOST_ENABLED --body true
+```
+
+Two, because a job-level `if:` can only read the `github`, `needs`, `vars` and `inputs`
+contexts — `secrets` and `env` are not available there. The variable switches the job on;
+the secret is used inside it.
+
+Which stacks get priced is in `infracost.yml` at the repo root. `modules/` is excluded (no
+instantiated resources to cost) and so is `bootstrap/` (an S3 bucket holding a few KB
+rounds to zero and would only add noise).
+
+## Drift detection
+
+`terraform-drift.yml` runs at 02:30 UTC daily, or on demand.
+
+It runs `terraform plan -refresh-only -detailed-exitcode` against all six stacks.
+`-refresh-only` is the important flag: it asks *"does reality match state?"* rather than
+*"what would my code change?"*. Without it, code that is merged but not yet applied would
+be reported as drift, which it is not.
+
+Exit codes: `0` clean, `2` drift, `1` error.
+
+Results roll up into **one** GitHub issue labelled `drift`, updated on each run and closed
+automatically once everything is clean. One issue per stack would mean six issues on a bad
+day and nobody reading any of them.
+
+This is the Terraform equivalent of INCIDENT-001, where a live `kubectl patch` left the
+cluster disagreeing with git and nothing noticed until users did.
+
 ## Known gaps
 
 - `trivy` reports without blocking (`exit-code: 0`). Flip it to `1` once the current
   findings are triaged. A gate that always fails gets ignored.
-- No drift detection. A nightly `plan` across all stacks that alerts on any diff would
-  catch changes made outside the pipeline.
-- No cost estimation. Infracost on the plan would surface "this PR adds $340/month".
+- Drift detection *reports*; it does not auto-remediate. That is deliberate — drift is
+  sometimes a fix someone applied during an incident, and reverting it blindly would undo
+  the fix.

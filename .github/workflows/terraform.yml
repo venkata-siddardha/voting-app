@@ -115,6 +115,66 @@ jobs:
           severity: CRITICAL,HIGH
 
   # ===========================================================================
+  # COST — what does this pull request do to the monthly bill?
+  #
+  # Infracost parses the HCL directly, so this needs NO AWS credentials — only
+  # an API key (free tier). It works today, unlike plan and apply.
+  #
+  # Why it belongs on every PR: cost is a design constraint, not an end-of-month
+  # surprise. Nearly every decision in terraform/DECISIONS.md was cost-driven —
+  # single NAT in dev, SPOT nodes, no KMS key outside prod. This makes that
+  # reasoning visible at review time, when it can still change the outcome.
+  # ===========================================================================
+  cost:
+    name: infracost
+    runs-on: ubuntu-latest
+    # Gated on a repository VARIABLE, not the secret.
+    #
+    # A job-level `if:` can only read the github, needs, vars and inputs
+    # contexts — `secrets` and `env` are unavailable there. So enabling this
+    # takes two settings: the secret INFRACOST_API_KEY for the API call, and
+    # the variable INFRACOST_ENABLED=true to switch the job on.
+    if: github.event_name == 'pull_request' && vars.INFRACOST_ENABLED == 'true'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      # Baseline: price the target branch first, so the comment can show a
+      # DELTA rather than an absolute number. "+$96/month" is actionable;
+      # "$412/month" needs someone to remember what it was yesterday.
+      - name: Checkout base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+
+      - name: Baseline cost
+        run: |
+          infracost breakdown --config-file=infracost.yml \
+            --format=json --out-file=/tmp/base.json
+
+      - name: Checkout PR
+        uses: actions/checkout@v4
+
+      - name: Cost diff
+        run: |
+          infracost diff --config-file=infracost.yml \
+            --compare-to=/tmp/base.json \
+            --format=json --out-file=/tmp/diff.json
+
+      - name: Comment
+        run: |
+          infracost comment github \
+            --path=/tmp/diff.json \
+            --repo=$GITHUB_REPOSITORY \
+            --pull-request=${{ github.event.pull_request.number }} \
+            --github-token=${{ secrets.GITHUB_TOKEN }} \
+            --behavior=update      # one comment, edited in place
+
+  # ===========================================================================
   # WHICH ENVIRONMENTS DID THIS CHANGE TOUCH?
   #
   # A change under modules/ affects all three, so plan all three. A change under
