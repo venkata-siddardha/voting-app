@@ -1,0 +1,275 @@
+name: terraform
+
+# Runs on any change to terraform/. Nothing here applies infrastructure unless a
+# change lands on main AND an AWS role is configured.
+on:
+  pull_request:
+    paths:
+      - 'terraform/**'
+      - '.github/workflows/terraform.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'terraform/**'
+      - '.github/workflows/terraform.yml'
+
+# A new push supersedes the previous run for the same PR. Without this you burn
+# minutes on plans nobody will read.
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege, declared explicitly. The default token is read/write to almost
+# everything; narrowing it is the single easiest CI hardening win.
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: '1.15.8'
+  TF_IN_AUTOMATION: 'true'
+  # Terraform prints colour codes that make PR comments unreadable.
+  TF_CLI_ARGS: '-no-color'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Formatting — one cheap job over the whole tree. Fails fast so nobody waits
+  # on a matrix to find out about whitespace.
+  # ---------------------------------------------------------------------------
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive -diff terraform/
+
+  # ---------------------------------------------------------------------------
+  # Validate every module and every layer, in parallel.
+  #
+  # `-backend=false` is what makes this work with no AWS credentials: it skips
+  # backend initialisation but still downloads providers and checks the config.
+  # ---------------------------------------------------------------------------
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false      # report every broken directory, not just the first
+      matrix:
+        dir:
+          - terraform/bootstrap
+          - terraform/modules/vpc
+          - terraform/modules/eks-iam
+          - terraform/modules/irsa
+          - terraform/live/dev/00-network
+          - terraform/live/dev/10-platform
+          - terraform/live/stage/00-network
+          - terraform/live/stage/10-platform
+          - terraform/live/prod/00-network
+          - terraform/live/prod/10-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      # Providers are ~600MB. Caching turns a 40s init into ~5s.
+      - name: Cache providers
+        uses: actions/cache@v4
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: tf-plugins-${{ runner.os }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+          restore-keys: tf-plugins-${{ runner.os }}-
+
+      - run: mkdir -p ~/.terraform.d/plugin-cache
+      - name: init (no backend)
+        run: terraform -chdir=${{ matrix.dir }} init -backend=false -input=false
+        env:
+          TF_PLUGIN_CACHE_DIR: ~/.terraform.d/plugin-cache
+
+      - name: validate
+        run: terraform -chdir=${{ matrix.dir }} validate
+
+  # ---------------------------------------------------------------------------
+  # tflint — catches things `validate` cannot: deprecated syntax, invalid
+  # instance types, unused declarations, missing required tags.
+  # ---------------------------------------------------------------------------
+  lint:
+    name: tflint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      - name: tflint --init
+        # Downloads the AWS ruleset declared in terraform/.tflint.hcl
+        run: tflint --init --chdir=terraform
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # avoids ratelimits
+
+      - name: tflint
+        run: tflint --recursive --chdir=terraform --config="$(pwd)/terraform/.tflint.hcl"
+
+  # ---------------------------------------------------------------------------
+  # Static security scan of the Terraform itself — public S3 buckets, open
+  # security groups, unencrypted volumes, IMDSv1, and so on.
+  #
+  # This is the "DevSecOps" gate: a security review that runs on every PR
+  # instead of once a quarter.
+  # ---------------------------------------------------------------------------
+  security:
+    name: trivy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write     # to upload SARIF to the Security tab
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy config scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: terraform/
+          format: sarif
+          output: trivy.sarif
+          exit-code: '0'          # report, do not block — see note below
+          severity: CRITICAL,HIGH
+
+      # Findings land in the repo's Security tab with inline annotations rather
+      # than being buried in log output.
+      - name: Upload results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy.sarif
+
+      # Human-readable summary in the job log too.
+      - name: Trivy summary
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: terraform/
+          format: table
+          exit-code: '0'
+          severity: CRITICAL,HIGH
+
+      # NOTE: exit-code is 0 so this reports without blocking. Turn it to 1 once
+      # the existing findings are triaged — a gate that always fails gets
+      # ignored, and an ignored gate is worse than none.
+
+  # ---------------------------------------------------------------------------
+  # Plan — the only job that needs AWS.
+  #
+  # Skipped automatically until an OIDC role is configured, so the pipeline is
+  # green and useful today rather than red until AWS is wired up.
+  #
+  # To enable: create an IAM role trusting GitHub's OIDC provider, then set the
+  # repository variable AWS_ROLE_ARN. No access keys, ever.
+  # ---------------------------------------------------------------------------
+  plan:
+    name: plan (dev)
+    runs-on: ubuntu-latest
+    needs: [fmt, validate]
+    if: github.event_name == 'pull_request' && vars.AWS_ROLE_ARN != ''
+    permissions:
+      contents: read
+      id-token: write          # required to request the OIDC token
+      pull-requests: write     # required to post the plan comment
+    defaults:
+      run:
+        working-directory: terraform/live/dev/00-network
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Assume AWS role via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          role-session-name: gha-terraform-plan
+
+      - run: terraform init -input=false
+      - name: plan
+        id: plan
+        run: terraform plan -input=false -out=tfplan -detailed-exitcode
+        continue-on-error: true
+
+      - name: Render plan
+        id: show
+        run: terraform show tfplan | tail -c 60000 > plan.txt
+
+      - name: Comment plan on the PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plan = fs.readFileSync(
+              'terraform/live/dev/00-network/plan.txt', 'utf8');
+            const body = [
+              '### Terraform plan — `live/dev/00-network`',
+              '',
+              '<details><summary>Show plan</summary>',
+              '',
+              '```terraform',
+              plan,
+              '```',
+              '',
+              '</details>',
+              '',
+              '_Read the plan. Check the destroy count._'
+            ].join('\n');
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
+
+      - name: Fail if plan errored
+        if: steps.plan.outcome == 'failure'
+        run: exit 1
+
+  # ---------------------------------------------------------------------------
+  # Apply — merge to main only, and only for dev.
+  #
+  # `environment: dev` ties this to a GitHub Environment, so stage and prod can
+  # later require a human reviewer before this job is allowed to start. That
+  # approval gate is a repo setting, not YAML — which is the point: it cannot be
+  # bypassed by editing this file in the same PR.
+  # ---------------------------------------------------------------------------
+  apply:
+    name: apply (dev)
+    runs-on: ubuntu-latest
+    needs: [fmt, validate, lint]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: terraform/live/dev/00-network
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          role-session-name: gha-terraform-apply
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -auto-approve

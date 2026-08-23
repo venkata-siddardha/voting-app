@@ -78,10 +78,10 @@ locals {
 # ----------------------------------------------------------------------------
 
 resource "aws_vpc" "vpc_main" {
-  cidr_block = var.cidr_block
-  enable_dns_support = true
+  cidr_block           = var.cidr_block
+  enable_dns_support   = true
   enable_dns_hostnames = true
-  tags = merge(local.tags, { Name = var.name })
+  tags                 = merge(local.tags, { Name = var.name })
 }
 
 
@@ -96,7 +96,7 @@ resource "aws_vpc" "vpc_main" {
 
 resource "aws_internet_gateway" "gateway" {
   vpc_id = aws_vpc.vpc_main.id
-  tags = merge(local.tags, { Name = "${var.name}-igw" })
+  tags   = merge(local.tags, { Name = "${var.name}-igw" })
 }
 
 
@@ -135,7 +135,7 @@ resource "aws_subnet" "public" {
   tags = merge(
     local.tags,
     {
-      Name = "${var.name}-public-${var.azs[count.index]}"
+      Name                     = "${var.name}-public-${var.azs[count.index]}"
       "kubernetes.io/role/elb" = "1"
     },
     local.eks_cluster_tag
@@ -163,7 +163,7 @@ resource "aws_subnet" "private" {
   tags = merge(
     local.tags,
     {
-      Name = "${var.name}-private-${var.azs[count.index]}"
+      Name                              = "${var.name}-private-${var.azs[count.index]}"
       "kubernetes.io/role/internal-elb" = "1"
     },
     local.eks_cluster_tag
