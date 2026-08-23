@@ -5,6 +5,7 @@
 | `terraform.yml` | The pipeline. Static checks, cost diff, plan on PR, apply dev on merge, manual promote to stage/prod. |
 | `terraform-stack.yml` | Reusable workflow that plans or applies **one** stack. Called six ways rather than duplicated six times. |
 | `terraform-drift.yml` | Nightly sweep. Detects infrastructure that no longer matches the code. |
+| `app.yml` | Application CI. Check, build multi-arch, scan, push to ECR, write the digest into the dev overlay. |
 
 ## What runs when
 
@@ -101,3 +102,77 @@ cluster disagreeing with git and nothing noticed until users did.
 - Drift detection *reports*; it does not auto-remediate. That is deliberate — drift is
   sometimes a fix someone applied during an incident, and reverting it blindly would undo
   the fix.
+
+
+---
+
+# app.yml
+
+```
+changes ──┬─► check      (per changed service: syntax + dependency resolution)
+          ├─► kustomize  (all 3 overlays must render; selectors must stay clean)
+          └─► build      (PR: single-arch + trivy.  main: multi-arch → ECR → digest)
+                              │
+                              └─► update-dev-overlay   (commit the digest)
+```
+
+## The handoff
+
+The last job writes image digests into `kubernetes/overlays/dev/kustomization.yaml` and
+commits. **That commit is the deployment** — Argo CD reconciles from it. Nothing in this
+pipeline runs `kubectl`.
+
+Only dev updates automatically. Promotion to stage and prod is a pull request moving the
+same digest, reviewed by a human.
+
+## Why the PR and main builds differ
+
+| | platforms | push | why |
+|---|---|---|---|
+| PR | `linux/amd64` | no | buildx cannot `--load` a multi-platform image into a single-arch daemon, and Trivy needs a loaded image to scan |
+| main | `linux/amd64,linux/arm64` | yes | EKS nodes are x86_64, local machines are arm64. A single-arch image fails at runtime with `exec format error` — on the node, not in CI |
+
+## Digests, not tags
+
+The image is tagged with the commit SHA, but the overlay references it **by digest**:
+
+```
+programmer175/voteapp_vote=<registry>/voteapp-vote@sha256:abc...
+```
+
+A tag can be repointed at different content. A digest cannot. It is the only way
+"which code is in production?" has a truthful answer.
+
+`provenance: true` and `sbom: true` attach a SLSA build attestation and a software bill of
+materials to each pushed image.
+
+## The commit loop
+
+CI commits to the same repo it is triggered by. Two guards, deliberately redundant:
+
+- `paths-ignore: ['kubernetes/overlays/**']` on the push trigger
+- `[skip ci]` in the commit message
+
+With a separate GitOps repo this problem does not exist, which is one of the reasons that
+split is the norm at scale.
+
+## Enabling the ECR half
+
+`check` and `kustomize` run today with no credentials. The build/push/commit path needs:
+
+```bash
+gh variable set ECR_REGISTRY --body "<acct>.dkr.ecr.ap-south-1.amazonaws.com"
+```
+
+plus `AWS_ROLE_ARN` (shared with the Terraform pipeline) and the ECR repositories
+themselves, which come from the not-yet-written `terraform/live/*/20-workload` layer.
+
+## Honest gaps
+
+- **There are no tests.** `npm test` exits 1 by design; vote and worker have none. The
+  `check` job does syntax and dependency-resolution checks, which catch real breakage but
+  are not tests. Calling them tests would be a lie.
+- **`result` has no `package-lock.json`**, so its dependency versions are not reproducible
+  between builds. `npm ci` cannot be used until that exists.
+- **Trivy image scanning reports without blocking.** Tighten once the base images are
+  current.

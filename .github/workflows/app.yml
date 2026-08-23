@@ -1,0 +1,284 @@
+name: app
+
+# Application CI: check, build, scan, publish, then hand off to CD via a commit.
+#
+# This pipeline NEVER runs kubectl. Its last act is writing an image digest into
+# a kustomize overlay. Argo CD notices that commit and reconciles the cluster.
+# See docs/CICD.md §1.
+on:
+  pull_request:
+    paths: ['vote/**', 'result/**', 'worker/**', 'kubernetes/**', '.github/workflows/app.yml']
+  push:
+    branches: [main]
+    paths: ['vote/**', 'result/**', 'worker/**', 'kubernetes/**', '.github/workflows/app.yml']
+    # CI writes digests back into overlays/. Without this, that commit would
+    # retrigger CI, which would build again, which would commit again.
+    paths-ignore: ['kubernetes/overlays/**']
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ===========================================================================
+  # Which services actually changed? Building all three on a one-line CSS
+  # change wastes minutes and buries the signal.
+  # ===========================================================================
+  changes:
+    name: detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.f.outputs.changes }}     # JSON array, feeds the matrix
+      manifests: ${{ steps.f.outputs.manifests }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            vote: ['vote/**']
+            result: ['result/**']
+            worker: ['worker/**']
+            manifests: ['kubernetes/**']
+
+  # ===========================================================================
+  # Static checks per service.
+  #
+  # HONEST NOTE: this project has no unit tests. `npm test` exits 1 by design,
+  # and vote/worker have none at all. These are syntax and dependency-resolution
+  # checks — genuinely useful (they catch a broken import or an unresolvable
+  # package) but they are not tests, and calling them tests would be a lie.
+  # Real tests are a tracked gap.
+  # ===========================================================================
+  check:
+    name: check ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.services != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: vote — syntax + dependency resolution
+        if: matrix.service == 'vote'
+        run: |
+          python3 -m compileall -q vote/
+          pip install --dry-run -r vote/requirements.txt
+
+      - name: result — syntax + dependency resolution
+        if: matrix.service == 'result'
+        working-directory: result
+        run: |
+          node --check server.js
+          node --check views/app.js
+          # `npm ci` is the correct command here, but it requires a lockfile and
+          # this project has none — so dependency versions are NOT reproducible
+          # between builds. Tracked gap; see kubernetes/DECISIONS.md.
+          npm install --package-lock-only --no-audit --no-fund
+
+      - name: worker — compile
+        if: matrix.service == 'worker'
+        run: dotnet build worker/Worker.csproj --configuration Release
+
+  # ===========================================================================
+  # Every overlay must render. Catches a broken patch, a bad generator
+  # reference, or a resource removed from base but still patched — none of
+  # which `kubectl apply --dry-run` would tell you without a cluster.
+  # ===========================================================================
+  kustomize:
+    name: kustomize build
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.manifests == 'true' || github.event_name == 'push'
+    strategy:
+      matrix:
+        overlay: [dev, stage, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+        with: { version: 'v1.33.0' }
+      - name: build overlays/${{ matrix.overlay }}
+        run: |
+          kubectl kustomize kubernetes/overlays/${{ matrix.overlay }} > rendered.yaml
+          echo "rendered $(grep -c '^kind:' rendered.yaml) resources"
+      - name: Verify selectors were not mutated
+        # The kustomize label transformer must never write into
+        # spec.selector.matchLabels — that field is immutable, and an overlay
+        # that injects into it breaks every future apply. See DECISIONS D-2.
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          txt = open('rendered.yaml').read()
+          bad = []
+          for doc in txt.split('\n---\n'):
+              if re.search(r'^kind: (Deployment|StatefulSet)', doc, re.M):
+                  m = re.search(r'^  selector:\n    matchLabels:\n((?:      \S+: .*\n)+)', doc, re.M)
+                  if m:
+                      keys = re.findall(r'^      (\S+):', m.group(1), re.M)
+                      extra = [k for k in keys if k not in
+                               ('app.kubernetes.io/name','app.kubernetes.io/part-of')]
+                      if extra:
+                          bad.append(extra)
+          if bad:
+              print("Selectors contain unexpected labels:", bad); sys.exit(1)
+          print("selectors clean")
+          PY
+
+  # ===========================================================================
+  # Build, scan, and (on main) publish.
+  # ===========================================================================
+  build:
+    name: build ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: [changes, check]
+    if: needs.changes.outputs.services != '[]'
+    permissions:
+      contents: read
+      id-token: write            # OIDC to AWS for the ECR login
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3       # enables cross-arch builds
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Assume AWS role
+        if: github.event_name == 'push' && vars.ECR_REGISTRY != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          role-session-name: gha-app-build
+
+      - name: Log in to ECR
+        if: github.event_name == 'push' && vars.ECR_REGISTRY != ''
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ---------------------------------------------------------------- PR
+      # Single-arch so the image can be LOADED into the local daemon and
+      # scanned. buildx cannot --load a multi-platform image; there is no such
+      # thing as a multi-arch image in a single-arch daemon.
+      - name: Build for scanning (PR)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: scan:${{ matrix.service }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Scan image (PR)
+        if: github.event_name == 'pull_request'
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: scan:${{ matrix.service }}
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: '0'      # report first; tighten once the base images are current
+          ignore-unfixed: true
+
+      # -------------------------------------------------------------- main
+      # Multi-arch, because the EKS node group is x86_64 while local machines
+      # are arm64. A single-arch image fails at runtime with `exec format
+      # error`, and it fails on the NODE, not in CI.
+      - name: Build and push (main)
+        id: push
+        if: github.event_name == 'push' && vars.ECR_REGISTRY != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true         # SLSA attestation
+          sbom: true               # software bill of materials
+          tags: |
+            ${{ vars.ECR_REGISTRY }}/voteapp-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      # The digest is the point. A tag can be repointed at different content;
+      # a digest cannot. This is what gets written into the overlay.
+      - name: Record digest
+        if: github.event_name == 'push' && vars.ECR_REGISTRY != ''
+        run: |
+          mkdir -p digests
+          echo "${{ steps.push.outputs.digest }}" > digests/${{ matrix.service }}.txt
+          echo "${{ matrix.service }} -> ${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload digest
+        if: github.event_name == 'push' && vars.ECR_REGISTRY != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.service }}
+          path: digests/${{ matrix.service }}.txt
+          retention-days: 1
+
+  # ===========================================================================
+  # The handoff to CD.
+  #
+  # Writes the new digests into overlays/dev and commits. That commit IS the
+  # deployment — Argo CD reconciles from it. Nothing here touches a cluster.
+  #
+  # Only dev is updated automatically. Promotion to stage and prod is a pull
+  # request moving the same digest, reviewed by a human. See docs/CICD.md §5.
+  # ===========================================================================
+  update-dev-overlay:
+    name: update dev overlay
+    runs-on: ubuntu-latest
+    needs: [build, kustomize]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ECR_REGISTRY != ''
+    permissions:
+      contents: write            # to push the digest commit
+    steps:
+      - uses: actions/checkout@v4
+        with: { token: '${{ secrets.GITHUB_TOKEN }}' }
+
+      - uses: actions/download-artifact@v4
+        with: { path: digests, pattern: 'digest-*', merge-multiple: true }
+
+      - name: Install kustomize
+        run: |
+          curl -sSL "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Pin images by digest
+        working-directory: kubernetes/overlays/dev
+        run: |
+          changed=0
+          for f in ../../../digests/*.txt; do
+            [ -e "$f" ] || continue
+            svc=$(basename "$f" .txt)
+            digest=$(cat "$f")
+            kustomize edit set image \
+              "programmer175/voteapp_${svc}=${{ vars.ECR_REGISTRY }}/voteapp-${svc}@${digest}"
+            echo "  ${svc} -> ${digest}"
+            changed=1
+          done
+          echo "CHANGED=$changed" >> "$GITHUB_ENV"
+
+      - name: Verify the overlay still renders
+        if: env.CHANGED == '1'
+        run: kubectl kustomize kubernetes/overlays/dev > /dev/null
+
+      - name: Commit
+        if: env.CHANGED == '1'
+        run: |
+          git config user.name  'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          if git diff --quiet; then
+            echo "no change to commit"; exit 0
+          fi
+          # [skip ci] belts-and-braces alongside the paths-ignore above.
+          git commit -am "dev: pin images to ${GITHUB_SHA:0:7} [skip ci]"
+          git push
