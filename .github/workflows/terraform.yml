@@ -169,7 +169,7 @@ jobs:
         run: |
           infracost comment github \
             --path=/tmp/diff.json \
-            --repo=$GITHUB_REPOSITORY \
+            --repo="$GITHUB_REPOSITORY" \
             --pull-request=${{ github.event.pull_request.number }} \
             --github-token=${{ secrets.GITHUB_TOKEN }} \
             --behavior=update      # one comment, edited in place
@@ -221,36 +221,84 @@ jobs:
   plan-dev-network:
     if: github.event_name == 'pull_request' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/dev/00-network, environment: dev, mode: plan, comment_on_pr: true }
 
   plan-dev-platform:
     if: github.event_name == 'pull_request' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/dev/10-platform, environment: dev, mode: plan, comment_on_pr: true }
 
   plan-stage-network:
     if: github.event_name == 'pull_request' && needs.changed.outputs.stage == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/stage/00-network, environment: stage, mode: plan, comment_on_pr: true }
 
   plan-stage-platform:
     if: github.event_name == 'pull_request' && needs.changed.outputs.stage == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/stage/10-platform, environment: stage, mode: plan, comment_on_pr: true }
 
   plan-prod-network:
     if: github.event_name == 'pull_request' && needs.changed.outputs.prod == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/prod/00-network, environment: prod, mode: plan, comment_on_pr: true }
 
   plan-prod-platform:
     if: github.event_name == 'pull_request' && needs.changed.outputs.prod == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/prod/10-platform, environment: prod, mode: plan, comment_on_pr: true }
 
@@ -263,6 +311,14 @@ jobs:
   apply-dev-network:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed.outputs.dev == 'true' && vars.AWS_ROLE_ARN != ''
     needs: [fmt, validate, lint, changed]
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/dev/00-network, environment: dev, mode: apply }
 
@@ -273,6 +329,14 @@ jobs:
     # referencing one it does not depend on is a schema error that rejects the
     # whole workflow before any job starts.
     needs: [changed, apply-dev-network]        # network first, always
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with: { stack: terraform/live/dev/10-platform, environment: dev, mode: apply }
 
@@ -286,6 +350,14 @@ jobs:
   # ===========================================================================
   promote-network:
     if: github.event_name == 'workflow_dispatch' && (inputs.layer == '00-network' || inputs.layer == 'both')
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with:
       stack: terraform/live/${{ inputs.environment }}/00-network
@@ -302,6 +374,14 @@ jobs:
       always() && !failure() && !cancelled()
       && github.event_name == 'workflow_dispatch'
       && (inputs.layer == '10-platform' || inputs.layer == 'both')
+    # A called workflow's token cannot exceed its caller's. terraform-stack
+    # declares id-token (OIDC) and pull-requests (plan comment), so the
+    # calling job must grant at least those or GitHub rejects the workflow
+    # before any job starts.
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
     uses: ./.github/workflows/terraform-stack.yml
     with:
       stack: terraform/live/${{ inputs.environment }}/10-platform
