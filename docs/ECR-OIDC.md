@@ -115,8 +115,23 @@ gh variable set ECR_REGISTRY --body 825979909451.dkr.ecr.ap-south-1.amazonaws.co
 gh variable set ECR_ROLE_ARN --body arn:aws:iam::825979909451:role/<role-name>
 ```
 
-`app.yml` skips its build and push jobs until `ECR_REGISTRY` is set, so nothing changes until
-both are present.
+**Both** variables are required. `app.yml` gates every ECR step on
+`vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''`.
+
+Setting only one used to let the step run with no `role-to-assume`, which fails as:
+
+```
+Error: Credentials could not be loaded, please check your action inputs:
+Could not load credentials from any providers
+```
+
+That message says nothing about the real cause. The tell is the action's `with:` block in
+the log — if `role-to-assume` is absent from it, the variable is empty or misnamed.
+
+Note this is **`ECR_ROLE_ARN`, not `AWS_ROLE_ARN`.** They are deliberately separate: this
+role can only push to three ECR repositories, while the Terraform pipeline's role can create
+infrastructure. Sharing one variable would mean setting it here also switches on the
+Terraform plan and apply jobs, which would then fail on permissions.
 
 ## 5. Let the local cluster pull
 

@@ -189,17 +189,26 @@ jobs:
       - uses: docker/setup-qemu-action@v3       # enables cross-arch builds
       - uses: docker/setup-buildx-action@v3
 
+      # ECR_ROLE_ARN, not AWS_ROLE_ARN. Two separate roles on purpose: this one
+      # can only push to three ECR repositories, while the Terraform pipeline's
+      # role can create infrastructure. Sharing one variable would mean setting
+      # it here also switches on the Terraform plan/apply jobs.
+      #
+      # Both variables are checked in the gate below. Gating on the registry
+      # alone let this step run with no role-to-assume, which fails as
+      # "Could not load credentials from any providers" -- an error that says
+      # nothing about the actual cause.
       - name: Assume AWS role
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v6.2.3
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.ECR_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
           role-session-name: gha-app-build
 
       - name: Log in to ECR
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != ''
-        uses: aws-actions/amazon-ecr-login@v2
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
+        uses: aws-actions/amazon-ecr-login@v2.1.7
 
       # ---------------------------------------------------------------- PR
       # Single-arch so the image can be LOADED into the local daemon and
@@ -233,7 +242,7 @@ jobs:
       # error`, and it fails on the NODE, not in CI.
       - name: Build and push (main)
         id: push
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != ''
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
         uses: docker/build-push-action@v6
         with:
           context: ./${{ matrix.service }}
@@ -252,14 +261,14 @@ jobs:
       # The digest is the point. A tag can be repointed at different content;
       # a digest cannot. This is what gets written into the overlay.
       - name: Record digest
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != ''
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
         run: |
           mkdir -p digests
           echo "${{ steps.push.outputs.digest }}" > digests/${{ matrix.service }}.txt
           echo "${{ matrix.service }} -> ${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload digest
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != ''
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
         uses: actions/upload-artifact@v4
         with:
           name: digest-${{ matrix.service }}
@@ -279,7 +288,7 @@ jobs:
     name: update dev overlay
     runs-on: ubuntu-latest
     needs: [build, kustomize]
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.ECR_REGISTRY != ''
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.ECR_REGISTRY != '' && vars.ECR_ROLE_ARN != ''
     permissions:
       contents: write            # to push the digest commit
     steps:
