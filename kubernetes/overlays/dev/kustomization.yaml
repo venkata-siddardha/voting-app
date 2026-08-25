@@ -8,28 +8,28 @@ kind: Kustomization
 # ---------------------------------------------------------------------------
 
 resources:
-  - ../../base
+- ../../base
 
 # Sets metadata.namespace on every resource AND renames the Namespace object
 # itself, so one base produces three isolated environments.
 namespace: voting-dev
 
 labels:
-  - includeSelectors: false
-    pairs:
-      app.kubernetes.io/instance: voting-dev
-      environment: dev
+- pairs:
+    app.kubernetes.io/instance: voting-dev
+    environment: dev
 
 patches:
-  - path: patches/scale.yaml
-  - path: patches/resources.yaml
-  - path: patches/ingress.yaml
+- path: patches/scale.yaml
+- path: patches/resources.yaml
+- path: patches/ingress.yaml
 
 # Locally built images that were never pushed anywhere.
 images:
-  - name: programmer175/voteapp_vote
-    newTag: local
-  - name: programmer175/voteapp_result
-    newTag: local
-  - name: programmer175/voteapp_worker
-    newTag: local
+- name: programmer175/voteapp_result
+  newTag: local
+- digest: sha256:27999f84a3adf5c26199d2435feed318ff92fa756353748de4a3b8d5463c562c
+  name: programmer175/voteapp_vote
+  newName: 825979909451.dkr.ecr.ap-south-1.amazonaws.com/voteapp-vote
+- name: programmer175/voteapp_worker
+  newTag: local
