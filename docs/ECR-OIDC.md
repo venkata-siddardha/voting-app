@@ -125,12 +125,15 @@ both are present.
 authenticates itself. A pull secret is purely a local-cluster workaround — do not carry it
 into the EKS manifests.
 
+`kubectl create secret` has **no `--docker-password-stdin`** — that flag belongs to
+`docker login`. Use command substitution:
+
 ```bash
-aws ecr get-login-password --region ap-south-1 | \
-  kubectl create secret docker-registry ecr-creds \
-    --docker-server=825979909451.dkr.ecr.ap-south-1.amazonaws.com \
-    --docker-username=AWS --docker-password-stdin \
-    -n voting-dev --dry-run=client -o yaml | kubectl apply -f -
+kubectl create secret docker-registry ecr-creds \
+  --docker-server=825979909451.dkr.ecr.ap-south-1.amazonaws.com \
+  --docker-username=AWS \
+  --docker-password="$(aws ecr get-login-password --region ap-south-1)" \
+  -n voting-dev --dry-run=client -o yaml | kubectl apply -f -
 
 # attach to the namespace's default ServiceAccount so every pod inherits it,
 # rather than editing five pod specs
@@ -138,8 +141,43 @@ kubectl patch serviceaccount default -n voting-dev \
   -p '{"imagePullSecrets":[{"name":"ecr-creds"}]}'
 ```
 
-**That token expires after 12 hours.** Re-run the first command each session, or run it on a
-CronJob. This is the one genuinely annoying part of pulling from ECR into a non-EKS cluster.
+The `--dry-run=client -o yaml | kubectl apply -f -` pattern makes it idempotent — plain
+`kubectl create secret` fails once the secret already exists, which matters when you re-run
+this daily.
+
+> Note the token lands in your shell history and briefly in the process list. Acceptable for
+> a 12-hour credential on a local cluster; on a shared machine, prefer the CronJob below.
+
+**That token expires after 12 hours.** Re-run it each session, or put it on a CronJob:
+
+```yaml
+# refreshes every 8h from inside the cluster, using IRSA on EKS or a mounted
+# credential locally. Sketch only -- the ServiceAccount and RBAC are omitted.
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: ecr-creds-refresh, namespace: voting-dev }
+spec:
+  schedule: "0 */8 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: refresh
+              image: amazon/aws-cli:latest
+              command: ["/bin/sh","-c"]
+              args:
+                - |
+                  TOKEN=$(aws ecr get-login-password --region ap-south-1)
+                  kubectl create secret docker-registry ecr-creds \
+                    --docker-server=$REGISTRY --docker-username=AWS \
+                    --docker-password="$TOKEN" \
+                    --dry-run=client -o yaml | kubectl apply -f -
+```
+
+This is the one genuinely annoying part of pulling from ECR into a non-EKS cluster, and it
+is why the step does not exist on EKS at all.
 
 ## Cost
 
