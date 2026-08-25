@@ -38,28 +38,38 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 
 Delete `argocd-initial-admin-secret` once you have set a real password.
 
-## Sync is MANUAL, deliberately
+## Sync is AUTOMATED
 
-`syncPolicy.automated` is commented out in `app-dev.yaml`. Enabling it — especially with
-`prune: true` — is how people delete a running namespace on their first day: Argo
-reconciles the cluster to whatever git says, and if git is behind, "reconcile" means
-"delete".
+Enabled only after the app reported `Synced`/`Healthy` on a manual sync. That order matters —
+see below.
+
+```yaml
+syncPolicy:
+  automated:
+    prune: true        # delete resources git no longer declares
+    selfHeal: true     # revert changes made directly against the cluster
+    allowEmpty: false  # never prune everything if a render comes back empty
+```
+
+**selfHeal verified working.** `kubectl scale result-deployment --replicas=5` was reverted to
+the value in git within 10 seconds. That is the control that would have caught INCIDENT-001
+on its own: the live `kubectl patch` on `redis-secret` would have been undone in seconds
+rather than waiting for a user to report that voting was broken.
+
+It is also why the `ignoreDifferences` entries below are load-bearing. With `selfHeal` on, an
+un-ignored HPA replica count puts Argo in a permanent fight with the autoscaler.
+
+## Why it started manual
+
+Enabling `automated` with `prune: true` before confirming a clean sync is how people delete
+a running namespace on their first day: Argo reconciles the cluster to whatever git says,
+and if git is behind, "reconcile" means "delete". At the time, the repo was 11 commits
+behind the working tree — turning this on first would have destroyed the namespace.
 
 Argo **adopts** resources that already exist. It matches on kind/name/namespace, not on who
 created them, so the workloads applied by hand with `kubectl apply -k` were picked up
 without being recreated.
 
-Turn automation on only after the app reports `Synced`:
-
-```yaml
-syncPolicy:
-  automated:
-    prune: true       # delete resources removed from git
-    selfHeal: true    # revert manual kubectl changes
-```
-
-`selfHeal` is the interesting one — it is what would have caught INCIDENT-001 automatically,
-by reverting the live `kubectl patch` within minutes instead of waiting for a user to notice.
 
 ## ignoreDifferences — two fields Argo must not fight
 
@@ -97,9 +107,25 @@ kubectl annotate application voting-app-dev -n argocd \
 `git revert` the commit and let Argo reconcile. The cluster follows git; there is no
 separate rollback mechanism to learn, which is the point.
 
+## The loop, end to end
+
+Verified working on 2026-08-25:
+
+```
+push to vote/  →  CI builds amd64+arm64
+               →  pushes to ECR
+               →  captures digest sha256:27999f84...
+               →  commits it to overlays/dev  (3edd52d)
+               →  Argo syncs
+               →  pods pull from ECR by digest in 2.4s
+```
+
+The pods now run `825979909451.dkr.ecr.ap-south-1.amazonaws.com/voteapp-vote@sha256:...`,
+authenticated by the `ecr-creds` pull secret.
+
 ## Not done yet
 
-- `automated` sync is off — turn it on once you trust the loop
 - only `dev` has an Application; stage and prod would each get one
+- no Argo Rollouts, so deploys are rolling updates rather than blue-green
 - no webhook, so Argo polls every 3 minutes rather than syncing on push
 - no SSO; single local admin account

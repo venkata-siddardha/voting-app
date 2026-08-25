@@ -22,23 +22,34 @@ spec:
 
   syncPolicy:
     # ------------------------------------------------------------------------
-    # DELIBERATELY MANUAL TO START.
+    # AUTOMATED, enabled after the app reported Synced/Healthy on its own.
     #
-    # `automated:` is commented out on purpose. Turning it on immediately —
-    # especially with prune — is how people delete a running namespace on their
-    # first day with Argo: the cluster gets reconciled to whatever is in git,
-    # and if git is behind, "reconcile" means "delete".
-    #
-    # These resources were applied by hand with `kubectl apply -k`. Argo will
-    # ADOPT them, because it matches on name/namespace/kind rather than on who
-    # created them. Sync manually once, read the diff, confirm it says Synced,
-    # and only then uncomment the block below.
-    #
-    # automated:
-    #   prune: true       # delete resources removed from git
-    #   selfHeal: true    # revert manual kubectl changes -- this is what would
-    #                     # have caught INCIDENT-001 automatically
+    # Doing this in that order matters: turning on prune before confirming a
+    # clean sync is how people delete a running namespace on day one, because
+    # Argo reconciles the cluster to git and "reconcile" means "delete" when git
+    # is behind.
     # ------------------------------------------------------------------------
+    automated:
+      # Delete resources that git no longer declares. Without this, removing a
+      # manifest leaves the object running forever and git stops describing
+      # reality.
+      prune: true
+
+      # Revert changes made directly against the cluster.
+      #
+      # This is the control that would have caught INCIDENT-001 on its own: the
+      # live `kubectl patch` on redis-secret would have been reverted within
+      # minutes instead of waiting for a user to report broken voting.
+      #
+      # It is also why the two ignoreDifferences below are load-bearing -- with
+      # selfHeal on, an un-ignored HPA replica count would put Argo in a fight
+      # with the autoscaler.
+      selfHeal: true
+
+      # Do not prune a resource whose disappearance Argo cannot explain. Guards
+      # against a bad render deleting everything.
+      allowEmpty: false
+
     syncOptions:
       - CreateNamespace=true
       # Argo's server-side diff avoids false "OutOfSync" noise from fields the
