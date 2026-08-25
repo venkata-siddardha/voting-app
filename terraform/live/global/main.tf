@@ -20,15 +20,17 @@ resource "aws_ecr_repository" "this" {
 
   name = "voteapp-${each.value}"
 
-  # MUTABLE, and the reason matters. IMMUTABLE is the stronger default and stops
-  # a tag being repointed at different content — but it also breaks the manual
-  # rebuild path, because rebuilding for a base-image CVE pushes the same
-  # $GITHUB_SHA tag again.
+  # IMMUTABLE. A tag, once pushed, can never be repointed at different content.
   #
-  # Acceptable ONLY because deploys reference images by DIGEST. The tag is a
-  # human-readable label; the digest is the contract. If anything ever deploys
-  # by tag, flip this to IMMUTABLE first.
-  image_tag_mutability = "MUTABLE"
+  # Deploys reference digests, so this is defence in depth rather than the
+  # primary control — but it costs nothing and it closes the gap where someone
+  # later deploys by tag and silently loses the guarantee.
+  #
+  # This requires tags to be unique per BUILD, not per commit: rebuilding the
+  # same source against a patched base image produces different bytes and must
+  # therefore get a different tag. CI tags with ${GITHUB_SHA}-${GITHUB_RUN_NUMBER}
+  # for exactly that reason.
+  image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
     # Free basic scanning on every push.

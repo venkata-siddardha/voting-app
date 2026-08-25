@@ -241,8 +241,11 @@ jobs:
           push: true
           provenance: true         # SLSA attestation
           sbom: true               # software bill of materials
+          # Tag identifies the BUILD, not just the commit. ECR repositories are
+          # IMMUTABLE, and a rebuild of the same source against a patched base
+          # image is a different artifact -- it must not reuse the tag.
           tags: |
-            ${{ vars.ECR_REGISTRY }}/voteapp-${{ matrix.service }}:${{ github.sha }}
+            ${{ vars.ECR_REGISTRY }}/voteapp-${{ matrix.service }}:${{ github.sha }}-${{ github.run_number }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
