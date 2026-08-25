@@ -60,6 +60,32 @@ Trust policy — **read the `sub` condition before pasting it**:
 }
 ```
 
+> ### The `sub` claim may contain numeric IDs
+>
+> If your GitHub org has **immutable OIDC IDs** enabled, the claim is not what the docs show.
+> It looks like this:
+>
+> ```
+> repo:venkata-siddardha@197880870/voting-app@1333217466:ref:refs/heads/main
+>                       ^^^^^^^^^^           ^^^^^^^^^^^
+> ```
+>
+> Those are the org and repository **database IDs**. The format pins the claim to identities
+> that cannot be renamed, so nobody can take over a freed-up repo name and inherit your trust
+> policy. It is more secure — and it silently breaks any policy written against the name-based
+> form, with an `AccessDenied` that never says why.
+>
+> **Do not guess which format you are on.** CloudTrail records the exact claim AWS received:
+>
+> ```bash
+> aws cloudtrail lookup-events \
+>   --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+>   --max-results 1 --region ap-south-1 \
+>   --query 'Events[0].CloudTrailEvent' --output text | python3 -m json.tool | grep userName
+> ```
+>
+> Then write the trust policy against whatever that prints.
+>
 > **The `sub` condition is the whole security model.** Omit it and **any repository on
 > GitHub — anyone's — can assume this role.** The `aud` check alone is not enough; every
 > GitHub Actions token has that same audience.
