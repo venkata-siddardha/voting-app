@@ -60,6 +60,9 @@ resources:
 # Kustomize rewrites every reference (envFrom, configMapKeyRef, secretKeyRef)
 # to the hashed name for you.
 # ---------------------------------------------------------------------------
+configurations:
+  - nameReference.yaml
+
 configMapGenerator:
   - name: voteapp-redis-config
     envs: [config/redis.env]
