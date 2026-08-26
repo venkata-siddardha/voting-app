@@ -13,8 +13,9 @@ resources:
   - namespace.yaml
 
   # vote — public web tier
-  - vote_deployment.yaml
+  - vote_rollout.yaml
   - vote_service.yaml
+  - vote_preview_service.yaml
   - vote_ingress.yaml
   - vote_hpa.yaml
   - vote_pdb.yaml

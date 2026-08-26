@@ -1,8 +1,8 @@
 # Three replicas of each stateless tier, so losing one node still leaves two
 # serving and a rolling update never drops below two.
 ---
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: vote-deployment
 spec:

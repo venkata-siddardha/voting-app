@@ -8,23 +8,6 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: vote-deployment
-spec:
-  template:
-    spec:
-      containers:
-        - name: vote
-          resources:
-            requests:
-              cpu: 200m
-              memory: 256Mi
-            limits:
-              cpu: null
-              memory: 512Mi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
   name: result-deployment
 spec:
   template:

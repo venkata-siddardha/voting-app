@@ -8,9 +8,13 @@ metadata:
     app.kubernetes.io/part-of: voting-app
     app.kubernetes.io/managed-by: kustomize
 spec:
+  # Targets the ROLLOUT, not a Deployment. Argo Rollouts implements the /scale
+  # subresource, so the HPA drives it exactly as it would a Deployment -- but
+  # the kind and apiVersion must match or the HPA reports
+  # "failed to get scale: no matches for kind".
   scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
     name: vote-deployment
 
   # minReplicas: 2, not 1. Scaling to a single replica means any disruption is

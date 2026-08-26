@@ -67,13 +67,7 @@ spec:
     # correct. Without this Argo reports drift forever, and with selfHeal on it
     # would actively fight the autoscaler — scaling down to 2, the HPA scaling
     # back to 3, in a loop.
-    - group: apps
-      kind: Deployment
-      name: vote-deployment
-      jsonPointers:
-        - /spec/replicas
-
-    # The API server defaults volumeMode: Filesystem and adds status: {} to
+    # Th67e API server defaults volumeMode: Filesystem and adds status: {} to
     # every volumeClaimTemplate. git has neither, so Argo sees a difference
     # that reappears the instant it is "fixed". volumeClaimTemplates are also
     # immutable on an existing StatefulSet, so there is nothing to sync anyway.
@@ -81,6 +75,32 @@ spec:
       kind: StatefulSet
       jsonPointers:
         - /spec/volumeClaimTemplates
+
+    # Argo ROLLOUTS writes `rollouts-pod-template-hash` into the Service
+    # selector to steer traffic between blue and green. Argo CD sees that as
+    # drift from git and, with selfHeal on, would revert it mid-cutover --
+    # sending traffic to the wrong version or to nothing at all.
+    #
+    # Two Argo products fighting over one field. This is the interaction to
+    # know about when running Rollouts under Argo CD.
+    - group: ""
+      kind: Service
+      name: vote-service
+      jsonPointers:
+        - /spec/selector
+    - group: ""
+      kind: Service
+      name: vote-preview-service
+      jsonPointers:
+        - /spec/selector
+
+    # The Rollout controller owns replica count during a cutover, and the HPA
+    # owns it the rest of the time. Neither is git.
+    - group: argoproj.io
+      kind: Rollout
+      name: vote-deployment
+      jsonPointers:
+        - /spec/replicas
 
   # Keep 10 revisions of history so rollback in the UI has something to offer.
   revisionHistoryLimit: 10

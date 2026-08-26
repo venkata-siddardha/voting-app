@@ -1,5 +1,5 @@
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: vote-deployment
   labels:
@@ -9,6 +9,43 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
 spec:
   replicas: 2
+
+  # --------------------------------------------------------------------------
+  # BLUE-GREEN
+  #
+  # A Rollout is a drop-in replacement for a Deployment: same selector, same pod
+  # template, same everything below. What it adds is `strategy`.
+  #
+  # On a new image the controller creates a SECOND ReplicaSet (green) at full
+  # size while the first (blue) keeps serving every request. Nothing reaches
+  # green except through the preview Service, so you can exercise it while users
+  # are still on blue.
+  #
+  # Promoting flips one Service selector. That is the whole cutover -- instant,
+  # and instantly reversible while blue is still running.
+  # --------------------------------------------------------------------------
+  strategy:
+    blueGreen:
+      # Where real users go. This is the existing Service, unchanged.
+      activeService: vote-service
+
+      # Where the new version is reachable before promotion.
+      previewService: vote-preview-service
+
+      # false = the rollout PAUSES after green is healthy and waits for a human.
+      # That pause is the point of blue-green; with true it promotes itself as
+      # soon as the pods pass their probes and you have bought nothing over a
+      # rolling update.
+      autoPromotionEnabled: false
+
+      # How long blue stays alive after promotion. This is your rollback window:
+      # while those pods exist, `kubectl argo rollouts undo` is instant. After
+      # they are gone, rolling back means starting a fresh deploy.
+      scaleDownDelaySeconds: 300
+
+      # Point the preview Service at the ACTIVE version when no rollout is in
+      # progress, so it is never a dead endpoint.
+      previewReplicaCount: 2
 
   selector:
     matchLabels:

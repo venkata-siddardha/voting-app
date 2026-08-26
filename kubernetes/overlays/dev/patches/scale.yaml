@@ -3,8 +3,8 @@
 # worker is 1 here purely to keep the local cluster small. Its PDB uses
 # maxUnavailable so a single replica still permits node drains.
 ---
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: vote-deployment
 spec:

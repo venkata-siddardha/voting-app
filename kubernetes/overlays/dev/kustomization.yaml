@@ -20,9 +20,30 @@ labels:
     environment: dev
 
 patches:
-- path: patches/scale.yaml
-- path: patches/resources.yaml
-- path: patches/ingress.yaml
+  - path: patches/scale.yaml
+  - path: patches/resources.yaml
+  - path: patches/ingress.yaml
+  # vote is a Rollout (a CRD), and kustomize has no schema for it. A strategic
+  # merge patch therefore REPLACES the containers list instead of merging by
+  # name -- silently producing a container with no image, no envFrom and no
+  # probes. JSON6902 addresses exact paths, so it cannot do that.
+  - target:
+      group: argoproj.io
+      version: v1alpha1
+      kind: Rollout
+      name: vote-deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 50m
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 192Mi
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 384Mi
+      - op: remove
+        path: /spec/template/spec/containers/0/resources/limits/cpu
 
 # Locally built images that were never pushed anywhere.
 images:
