@@ -3,6 +3,7 @@ var express = require('express'),
     path = require('path'),
     { Pool } = require('pg'),
     cookieParser = require('cookie-parser'),
+    { collectVotesFromResult } = require('./votes'),
     app = express(),
     server = require('http').Server(app),
     io = require('socket.io')(server);
@@ -60,16 +61,6 @@ function getVotes(client) {
   });
 }
 
-function collectVotesFromResult(result) {
-  var votes = {a: 0, b: 0};
-
-  result.rows.forEach(function (row) {
-    votes[row.vote] = parseInt(row.count);
-  });
-
-  return votes;
-}
-
 app.use(cookieParser());
 app.use(express.urlencoded());
 app.use(express.static(__dirname + '/views'));
@@ -78,7 +69,12 @@ app.get('/', function (req, res) {
   res.sendFile(path.resolve(__dirname + '/views/index.html'));
 });
 
-server.listen(port, function () {
-  var port = server.address().port;
-  console.log('App running on port ' + port);
-});
+// Only start listening when run directly. Without this guard, importing the
+// file from a test would bind the port and connect to Postgres as a side
+// effect of `require`, so the tests could never run without a live database.
+if (require.main === module) {
+  server.listen(port, function () {
+    var port = server.address().port;
+    console.log('App running on port ' + port);
+  });
+}

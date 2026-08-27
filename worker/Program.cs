@@ -93,7 +93,10 @@ namespace Worker
 
         // Host, port, database and username are plain configuration (ConfigMap); the password
         // is a Secret. Defaults match docker-compose so local runs need no configuration.
-        private static string BuildPostgresConnectionString()
+        // internal, not private, so the test project can reach it via
+        // InternalsVisibleTo. Deliberately not public -- this is not API, it is
+        // just testable.
+        internal static string BuildPostgresConnectionString()
         {
             var builder = new NpgsqlConnectionStringBuilder
             {
@@ -107,7 +110,7 @@ namespace Worker
             return builder.ConnectionString;
         }
 
-        private static string GetEnv(string name, string fallback)
+        internal static string GetEnv(string name, string fallback)
         {
             var value = Environment.GetEnvironmentVariable(name);
             return string.IsNullOrEmpty(value) ? fallback : value;
